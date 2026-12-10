@@ -46,6 +46,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui_renderer_wgpu: Shape and rasterize variable fonts at the selected weight.
+
 - gpui_platform_linux: Clear pointer location and pressed button when the focused Wayland window closes.
 
 - gpui: `#[gpui::bench]`, `bench_group!`, and `bench_main!` reach Criterion through gpui, so a benchmark crate no longer needs its own `criterion` dependency to use them. ([#286](https://github.com/zed-industries/gpui/pull/286))
