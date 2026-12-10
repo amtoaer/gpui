@@ -42,6 +42,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: Paint glyph sprites with a transformation without rasterizing at each animation scale.
+
 ### Changed
 
 ### Fixed
