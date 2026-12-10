@@ -71,6 +71,7 @@ struct WgpuAtlasTextures {
     storage: WgpuAtlasStorage,
     pending_uploads: FxHashMap<(AtlasTextureId, u32), PendingUpload>,
     next_texture_generation: u64,
+    damage_epoch: u64,
     dropped_textures: bool,
     dropped_texture_count: u64,
     #[cfg(not(target_family = "wasm"))]
@@ -98,6 +99,7 @@ impl WgpuAtlas {
             storage: WgpuAtlasStorage::default(),
             pending_uploads: FxHashMap::default(),
             next_texture_generation: 0,
+            damage_epoch: 0,
             dropped_textures: false,
             dropped_texture_count: 0,
             #[cfg(not(target_family = "wasm"))]
@@ -116,6 +118,11 @@ impl WgpuAtlas {
             context.queue.clone(),
             context.color_texture_format(),
         )
+    }
+
+    /// Changes when cached sprite identities may refer to different pixels.
+    pub fn damage_epoch(&self) -> u64 {
+        self.state.lock().backend.damage_epoch
     }
 
     pub fn before_frame(&self) {
@@ -246,6 +253,7 @@ impl WgpuAtlas {
     /// Use this for incremental recovery when the device is still valid.
     pub fn clear(&self) {
         self.state.lock().clear(|textures| {
+            textures.damage_epoch = textures.damage_epoch.wrapping_add(1);
             textures.dropped_textures |= textures.storage.has_live_textures();
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
@@ -256,6 +264,7 @@ impl WgpuAtlas {
     /// The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
         self.state.lock().clear(|textures| {
+            textures.damage_epoch = textures.damage_epoch.wrapping_add(1);
             textures.device = context.device.clone();
             textures.queue = context.queue.clone();
             textures.color_texture_format = context.color_texture_format();
@@ -357,6 +366,7 @@ impl AtlasBackend for WgpuAtlasTextures {
     }
 
     fn remove(&mut self, tile: AtlasTile) {
+        self.damage_epoch = self.damage_epoch.wrapping_add(1);
         let id = tile.texture_id;
         let Some(texture_slot) = self.storage[id.kind].textures.get_mut(id.index as usize) else {
             return;

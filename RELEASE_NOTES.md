@@ -42,6 +42,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui_platform_linux: Skip unchanged frames and redraw and present damaged regions on Wayland and X11. Other platforms retain full-frame rendering.
 - gpui: Paint glyph sprites with a transformation without rasterizing at each animation scale.
 
 ### Changed

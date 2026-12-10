@@ -128,6 +128,36 @@ impl DispatchPhase {
     }
 }
 
+/// Whether unchanged frames may skip presentation (and re-presentation of
+/// unchanged content may be skipped). Experimental; on by default, set
+/// `GPUI_EXPERIMENTAL_PRESENT_SKIP=0` to disable.
+pub(crate) fn present_skip_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("GPUI_EXPERIMENTAL_PRESENT_SKIP").map_or(true, |value| {
+            value != "0"
+                && !value.is_empty()
+                && !value.eq_ignore_ascii_case("false")
+                && !value.eq_ignore_ascii_case("off")
+        })
+    })
+}
+
+/// Whether presentation passes scene damage to the renderer so backends that
+/// support it can re-render only the changed region. Experimental; on by
+/// default, set `GPUI_EXPERIMENTAL_PARTIAL_RENDER=0` to disable.
+pub(crate) fn partial_render_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("GPUI_EXPERIMENTAL_PARTIAL_RENDER").map_or(true, |value| {
+            value != "0"
+                && !value.is_empty()
+                && !value.eq_ignore_ascii_case("false")
+                && !value.eq_ignore_ascii_case("off")
+        })
+    })
+}
+
 struct WindowInvalidatorInner {
     #[cfg(feature = "profiler")]
     pub window_id: WindowId,
@@ -1575,6 +1605,8 @@ pub struct Window {
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
+    pending_damage: crate::SceneDamage,
+    damage_epoch: Option<u64>,
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
@@ -2191,6 +2223,8 @@ impl Window {
                 .detach();
             }
         }));
+        let skip_unchanged =
+            present_skip_enabled() && platform_window.scene_damage_epoch().is_some();
         platform_window.on_request_frame(Box::new({
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();
@@ -2262,7 +2296,7 @@ impl Window {
                     || has_next_frame_callbacks
                     || request_frame_options.require_presentation
                     || needs_present.get()
-                    || high_rate_input;
+                    || (high_rate_input && !skip_unchanged);
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
 
@@ -2359,7 +2393,7 @@ impl Window {
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
-                    || high_rate_input;
+                    || (high_rate_input && !skip_unchanged);
                 if should_draw {
                     measure("frame duration", || {
                         handle
@@ -2375,7 +2409,7 @@ impl Window {
                                 }
                                 let arena_clear_needed = window.draw(cx);
                                 window.advance_scene_animations(cx);
-                                window.present();
+                                window.present(request_frame_options.require_presentation);
                                 arena_clear_needed.clear(cx);
                             })
                             .with_context(|| {
@@ -2390,7 +2424,7 @@ impl Window {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
-                            window.present();
+                            window.present(request_frame_options.require_presentation);
                         })
                         .with_context(|| {
                             format!("presenting frame for window {:?}", handle.window_id())
@@ -2783,6 +2817,8 @@ impl Window {
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
             needs_present,
+            pending_damage: crate::SceneDamage::Full,
+            damage_epoch: None,
             scene_animation_interval,
             inactive_frame_interval,
             input_rate_tracker,
@@ -3405,7 +3441,9 @@ impl Window {
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
         let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
-        self.rendered_frame.scene.advance_animations(elapsed);
+        self.rendered_frame
+            .scene
+            .advance_animations(elapsed, &mut self.pending_damage);
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -4310,6 +4348,19 @@ impl Window {
         self.layout_engine.as_mut().unwrap().clear();
         self.text_system().finish_frame();
         self.next_frame.finish(&mut self.rendered_frame);
+        let epoch = self.platform_window.scene_damage_epoch();
+        if epoch.is_some()
+            && epoch == self.damage_epoch
+            && !self.refreshing
+            && (present_skip_enabled() || partial_render_enabled())
+        {
+            let change =
+                crate::SceneDamage::between(&self.rendered_frame.scene, &self.next_frame.scene);
+            self.pending_damage =
+                mem::replace(&mut self.pending_damage, crate::SceneDamage::Unchanged).union(change);
+        } else {
+            self.pending_damage = crate::SceneDamage::Full;
+        }
 
         self.invalidator.set_phase(DrawPhase::Focus);
         let previous_focus_path = self.rendered_frame.focus_path();
@@ -4371,7 +4422,10 @@ impl Window {
         if self.focus != focus_before_listeners {
             self.refresh();
         }
-        self.needs_present.set(true);
+        self.needs_present.set(
+            !present_skip_enabled()
+                || !matches!(self.pending_damage, crate::SceneDamage::Unchanged),
+        );
 
         #[cfg(feature = "profiler")]
         {
@@ -4409,12 +4463,32 @@ impl Window {
     }
 
     #[profiling::function]
-    fn present(&mut self) {
+    fn present(&mut self, required: bool) {
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
-        self.platform_window.draw(&self.rendered_frame.scene);
+        let epoch = self.platform_window.scene_damage_epoch();
+        if epoch.is_none() || epoch != self.damage_epoch {
+            self.pending_damage = crate::SceneDamage::Full;
+        }
+        if !required
+            && present_skip_enabled()
+            && matches!(self.pending_damage, crate::SceneDamage::Unchanged)
+        {
+            self.needs_present.set(false);
+            return;
+        }
+        let damage = (epoch.is_some() && partial_render_enabled()).then_some(&self.pending_damage);
+        if !self
+            .platform_window
+            .draw_with_damage(&self.rendered_frame.scene, damage)
+        {
+            self.needs_present.set(true);
+            return;
+        }
+        self.damage_epoch = epoch;
+        self.pending_damage = crate::SceneDamage::Unchanged;
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -4432,7 +4506,7 @@ impl Window {
     #[cfg(all(test, feature = "profiler"))]
     pub fn present_if_needed(&mut self) {
         if self.needs_present.get() {
-            self.present();
+            self.present(false);
         }
     }
 
@@ -9063,6 +9137,66 @@ mod tests {
                 assert_eq!(window.focus_generation, 0);
             })
             .expect("window exists");
+    }
+
+    #[gpui::test]
+    fn damage_survives_failed_present(cx: &mut TestAppContext) {
+        struct MovingQuad(f32);
+        impl Render for MovingQuad {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .absolute()
+                        .left(px(self.0))
+                        .size(px(10.))
+                        .bg(crate::white()),
+                )
+            }
+        }
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let handle = cx.add_window(|_, _| MovingQuad(10.));
+        let platform = cx.test_window(handle.into());
+        platform.0.lock().damage_result = Some(true);
+        platform.simulate_frame_request(RequestFrameOptions {
+            force_render: true,
+            ..Default::default()
+        });
+        for (x, succeeds) in [(40., false), (70., true)] {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.0 = x;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            handle
+                .update(cx, |_, window, _| {
+                    let crate::SceneDamage::Rects(rects) = &window.pending_damage else {
+                        panic!("expected localized damage")
+                    };
+                    for changed in [10., 40., x] {
+                        assert!(rects.as_slice().iter().any(|r| {
+                            r.contains(
+                                &point(px(changed + 1.), px(1.)).scale(window.scale_factor()),
+                            )
+                        }));
+                    }
+                })
+                .unwrap();
+            platform.0.lock().damage_result = Some(succeeds);
+            platform.simulate_frame_request(RequestFrameOptions::default());
+            handle
+                .update(cx, |_, window, _| {
+                    assert_eq!(window.needs_present.get(), !succeeds)
+                })
+                .unwrap();
+        }
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!window.needs_present.get());
+        })
+        .unwrap();
     }
 
     #[gpui::test]

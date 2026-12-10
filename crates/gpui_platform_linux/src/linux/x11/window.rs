@@ -1778,11 +1778,24 @@ impl PlatformWindow for X11Window {
         self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
     }
 
+    fn scene_damage_epoch(&self) -> Option<u64> {
+        self.0
+            .state
+            .borrow()
+            .renderer
+            .as_ref()
+            .map(|r| r.sprite_atlas().damage_epoch())
+    }
+
     fn draw(&self, scene: &Scene) {
+        self.draw_with_damage(scene, None);
+    }
+
+    fn draw_with_damage(&self, scene: &Scene, damage: Option<&gpui::SceneDamage>) -> bool {
         let mut inner = self.0.state.borrow_mut();
         let inner = &mut *inner;
         let Some(renderer) = &mut inner.renderer else {
-            return;
+            return false;
         };
 
         if renderer.device_lost() {
@@ -1802,14 +1815,15 @@ impl PlatformWindow for X11Window {
             }
 
             inner.force_render_after_recovery = true;
-            return;
+            return false;
         }
 
-        renderer.draw(scene);
+        let presented = renderer.draw_with_damage(scene, damage);
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
         }
+        presented
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

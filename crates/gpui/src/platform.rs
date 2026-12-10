@@ -1415,6 +1415,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn draw(&self, scene: &Scene);
+    /// Backends retaining window pixels return an epoch that changes when atlas slots are reused.
+    fn scene_damage_epoch(&self) -> Option<u64> {
+        None
+    }
+    /// Returns whether the frame was submitted. On failure the window keeps its accumulated damage.
+    fn draw_with_damage(&self, scene: &Scene, _damage: Option<&crate::SceneDamage>) -> bool {
+        self.draw(scene);
+        true
+    }
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;

@@ -44,6 +44,8 @@ pub(crate) struct TestWindowState {
     visibility: WindowVisibility,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+    #[cfg(test)]
+    pub(crate) damage_result: Option<bool>,
     resize_callback: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     visual_viewport: Option<Bounds<Pixels>>,
     visual_viewport_callback: Option<Box<dyn FnMut()>>,
@@ -139,6 +141,8 @@ impl TestWindow {
             visibility: WindowVisibility::Visible,
             visibility_callback: None,
             hover_status_change_callback: None,
+            #[cfg(test)]
+            damage_result: None,
             resize_callback: None,
             visual_viewport: None,
             visual_viewport_callback: None,
@@ -719,6 +723,20 @@ impl PlatformWindow for TestWindow {
 
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().appearance_change_callback = Some(callback);
+    }
+
+    #[cfg(test)]
+    fn scene_damage_epoch(&self) -> Option<u64> {
+        self.0.lock().damage_result.map(|_| 0)
+    }
+
+    #[cfg(test)]
+    fn draw_with_damage(&self, scene: &Scene, _: Option<&crate::SceneDamage>) -> bool {
+        if self.0.lock().damage_result == Some(false) {
+            return false;
+        }
+        self.draw(scene);
+        true
     }
 
     fn draw(&self, scene: &Scene) {

@@ -1,6 +1,9 @@
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
+mod damage;
+pub use damage::{DamageRects, SceneDamage};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -117,14 +120,20 @@ impl Scene {
 
     /// Moves every animated sprite to its pose at `elapsed` time on the app's
     /// synced animation clock, without the scene being rebuilt.
-    pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
+    pub(crate) fn advance_animations(&mut self, elapsed: Duration, damage: &mut SceneDamage) {
         for animation in &self.animations {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
             };
+            let previous = *sprite;
             let pose = animation.transformation.at(elapsed);
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
+            if *sprite != previous {
+                for pose in [&previous, sprite] {
+                    damage.add(pose.transformation.transform_bounds(pose.bounds));
+                }
+            }
         }
     }
 
@@ -860,7 +869,7 @@ impl PrimitiveBatch {
     }
 }
 
-#[derive(Default, Debug, Copy, Clone)]
+#[derive(Default, Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct Quad {
@@ -880,7 +889,7 @@ impl From<Quad> for Primitive {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct Underline {
@@ -899,7 +908,7 @@ impl From<Underline> for Primitive {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct Shadow {
@@ -1060,7 +1069,7 @@ impl Default for TransformationMatrix {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct MonochromeSprite {
@@ -1125,7 +1134,7 @@ impl From<MonochromeSprite> for Primitive {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct SubpixelSprite {
@@ -1144,7 +1153,7 @@ impl From<SubpixelSprite> for Primitive {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
@@ -1220,7 +1229,7 @@ pub struct PathCurve {
     pub pad: u32, // align to 8 bytes
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct PathPaint {
@@ -1247,7 +1256,7 @@ pub struct PathTile {
     pub curves_bottom_right: Point<f32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs)]
 pub struct PaintedPath {
     order: DrawOrder,
@@ -1346,6 +1355,70 @@ mod tests {
     fn batch_labels(scene: &mut Scene) -> Vec<String> {
         scene.finish();
         scene.batches().map(|batch| batch.label()).collect()
+    }
+
+    #[test]
+    fn damage_includes_reordered_overlapping_primitives() {
+        let scene = |reversed| {
+            let mut scene = Scene::default();
+            if reversed {
+                scene.insert_primitive(underline(0.));
+                scene.insert_primitive(quad(0.));
+            } else {
+                scene.insert_primitive(quad(0.));
+                scene.insert_primitive(underline(0.));
+            }
+            scene.finish();
+            scene
+        };
+        let before = scene(false);
+        assert!(matches!(
+            SceneDamage::between(&before, &before),
+            SceneDamage::Unchanged
+        ));
+        assert!(SceneDamage::between(&before, &scene(true)).contains_point(&square(0.).center()));
+    }
+
+    #[test]
+    fn animation_damage_covers_both_poses_without_a_scene_rebuild() {
+        use crate::{AtlasTextureKind, TileId, Transformation, px};
+        let mut scene = Scene::default();
+        let bounds = square(0.);
+        scene.insert_animated_sprite(
+            MonochromeSprite {
+                order: 0,
+                animation: SpriteAnimationId::NONE,
+                tile: AtlasTile {
+                    texture_id: AtlasTextureId {
+                        index: 0,
+                        kind: AtlasTextureKind::Monochrome,
+                    },
+                    tile_id: TileId(0),
+                    padding: 0,
+                    bounds: Default::default(),
+                },
+                bounds,
+                content_mask: ContentMask {
+                    bounds: bounds.union(&square(80.)),
+                },
+                color: crate::white(),
+                transformation: TransformationMatrix::unit(),
+            },
+            SpriteAnimation::new(
+                TimedTransformation::new(Duration::from_secs(1))
+                    .to(Transformation::translate(point(px(80.), px(0.)))),
+                point(px(0.), px(0.)),
+                1.,
+            ),
+        );
+        scene.finish();
+        let mut damage = SceneDamage::Unchanged;
+        scene.advance_animations(Duration::from_millis(500), &mut damage);
+        assert!(damage.contains_point(&bounds.center()));
+        let sprite = scene.monochrome_sprites[0];
+        let new = sprite.transformation.transform_bounds(bounds);
+        assert!(!new.intersects(&bounds));
+        assert!(damage.contains_point(&new.center()));
     }
 
     #[test]
