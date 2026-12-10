@@ -1579,6 +1579,7 @@ pub struct Window {
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    inactive_frame_interval: Rc<Cell<Option<Duration>>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -2028,6 +2029,7 @@ impl Window {
         profiler::journal::record_window_visibility(handle.window_id(), visibility);
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        let inactive_frame_interval = Rc::new(Cell::new(inactive_frame_interval));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
@@ -2194,6 +2196,7 @@ impl Window {
             let invalidator = invalidator.clone();
             let active = active.clone();
             let needs_present = needs_present.clone();
+            let inactive_frame_interval = inactive_frame_interval.clone();
             let scene_animation_interval = scene_animation_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
@@ -2263,6 +2266,7 @@ impl Window {
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
 
+                let inactive_frame_interval = inactive_frame_interval.get();
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
                     should_throttle && !active.get() && !high_rate_input;
@@ -2780,6 +2784,7 @@ impl Window {
             hovered,
             needs_present,
             scene_animation_interval,
+            inactive_frame_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
@@ -3372,6 +3377,13 @@ impl Window {
         // Next-frame callbacks create frame demand without dirtying the
         // window, so the platform's frame source must be woken explicitly.
         self.invalidator.wake_platform();
+    }
+
+    /// Sets the minimum animation frame interval while inactive; `None` removes that limit.
+    pub fn set_inactive_frame_interval(&mut self, interval: Option<Duration>) {
+        if self.inactive_frame_interval.replace(interval) != interval {
+            self.invalidator.wake_platform();
+        }
     }
 
     /// Schedule a frame to be drawn on the next animation frame.

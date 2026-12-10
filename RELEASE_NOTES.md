@@ -46,6 +46,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: Inactive window throttling is opt-in and can be changed with `Window::set_inactive_frame_interval`.
+
 ### Fixed
 
 - gpui_renderer_wgpu: Shape and rasterize variable fonts at the selected weight.
