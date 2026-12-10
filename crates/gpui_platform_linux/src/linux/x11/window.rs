@@ -1323,14 +1323,14 @@ impl X11WindowStatePtr {
             // because it contains wrong values.
             if is_resize {
                 state.bounds.size = bounds.size;
+                let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
+                if let Some(renderer) = &mut state.renderer {
+                    renderer.update_drawable_size(gpu_size);
+                }
             } else {
                 state.bounds = bounds;
             }
 
-            let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
-            if let Some(renderer) = &mut state.renderer {
-                renderer.update_drawable_size(gpu_size);
-            }
             let result = (is_resize, state.content_size(), state.scale_factor);
             if let Some(value) = state.last_sync_counter.take() {
                 check_reply(
@@ -1342,11 +1342,11 @@ impl X11WindowStatePtr {
         };
 
         let mut callbacks = self.callbacks.borrow_mut();
-        if let Some(ref mut fun) = callbacks.resize {
-            fun(content_size, scale_factor)
-        }
-
-        if !is_resize && let Some(ref mut fun) = callbacks.moved {
+        if is_resize {
+            if let Some(fun) = &mut callbacks.resize {
+                fun(content_size, scale_factor);
+            }
+        } else if let Some(fun) = &mut callbacks.moved {
             fun();
         }
 

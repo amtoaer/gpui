@@ -2864,7 +2864,7 @@ pub struct WindowOptions {
 
     /// The minimum frame interval while inactive without sustained high-rate input.
     ///
-    /// Defaults to approximately 30 fps. Set to `None` to disable this limit.
+    /// Defaults to `None` (no inactive-window limit).
     /// The longest applicable interval wins; mandatory platform presentations bypass all limits.
     pub inactive_frame_interval: Option<Duration>,
 

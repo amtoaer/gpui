@@ -2475,7 +2475,7 @@ impl Window {
             let mut cx = cx.to_async();
             move || {
                 handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
+                    .update(&mut cx, |_, window, cx| window.update_bounds(cx, false))
                     .with_context(|| format!("handling move for window {:?}", handle.window_id()))
                     .log_err();
             }
@@ -3465,18 +3465,30 @@ impl Window {
     /// the platform window, then notifies observers. Normally called automatically
     /// by the platform's resize callback, but exposed publicly for test infrastructure.
     pub fn bounds_changed(&mut self, cx: &mut App) {
+        self.update_bounds(cx, true);
+    }
+
+    fn update_bounds(&mut self, cx: &mut App, resize: bool) {
+        let size = self.platform_window.content_size();
+        let mouse = self.platform_window.mouse_position();
         let scale_factor = self.platform_window.scale_factor();
+        let refresh = resize
+            || self.viewport_size != size
+            || self.scale_factor != scale_factor
+            || (mouse != self.mouse_position
+                && self.rendered_frame.hit_test(mouse) != self.mouse_hit_test);
         if self.scale_factor != scale_factor {
             self.scale_factor = scale_factor;
             if let Some(layout_engine) = self.layout_engine.as_mut() {
                 layout_engine.clear_layout_cache();
             }
         }
-        self.viewport_size = self.platform_window.content_size();
+        self.viewport_size = size;
         cx.sync_window_update_display(self);
-        self.mouse_position = self.platform_window.mouse_position();
-
-        self.refresh();
+        self.mouse_position = mouse;
+        if refresh {
+            self.refresh();
+        }
 
         self.bounds_observers
             .clone()
@@ -9051,6 +9063,20 @@ mod tests {
                 assert_eq!(window.focus_generation, 0);
             })
             .expect("window exists");
+    }
+
+    #[gpui::test]
+    fn moving_without_resizing_does_not_redraw(cx: &mut TestAppContext) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let handle = cx.add_window(|_, _| EmptyView);
+        let platform = cx.test_window(handle.into());
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        platform.simulate_move(point(px(20.), px(40.)));
+        handle
+            .update(cx, |_, window, _| assert!(!window.invalidator.is_dirty()))
+            .unwrap();
     }
 
     #[gpui::test]

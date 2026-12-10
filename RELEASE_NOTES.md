@@ -50,6 +50,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui: Moving a window without changing its viewport or pointer hit target no longer forces a full redraw.
 - gpui_renderer_wgpu: Shape and rasterize variable fonts at the selected weight.
 
 - gpui_platform_linux: Clear pointer location and pressed button when the focused Wayland window closes.
