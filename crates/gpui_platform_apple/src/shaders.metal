@@ -664,11 +664,20 @@ fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
   return input.color * float4(1., 1., 1., alpha);
 }
 
+float4 glyph_fade_params(GlyphFade fade) {
+  return float4(fade.top, fade.bottom, fade.inverse_depth, fade.opacity);
+}
+
+float glyph_opacity(float y, float4 fade) {
+  return fade.z == 0.0 ? fade.w : fade.w * saturate(min(y - fade.x, fade.y - y) * fade.z);
+}
+
 struct MonochromeSpriteFragmentInput {
   float4 position [[position]];
   float2 tile_position;
   float4 color [[flat]];
   float4 clip_distance;
+  float4 glyph_fade [[flat]];
 };
 
 vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
@@ -690,7 +699,8 @@ vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
       device_position,
       tile_position,
       color,
-      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
+      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w},
+      glyph_fade_params(sprite.glyph_fade)};
 }
 
 fragment float4 monochrome_sprite_fragment(
@@ -706,7 +716,7 @@ fragment float4 monochrome_sprite_fragment(
   float4 sample =
       atlas_texture.sample(atlas_texture_sampler, input.tile_position);
   float4 color = input.color;
-  color.a *= sample.a;
+  color.a *= sample.a * glyph_opacity(input.position.y, input.glyph_fade);
   return color;
 }
 
@@ -715,6 +725,7 @@ struct PolychromeSpriteFragmentInput {
   float2 tile_position;
   uint sprite_id [[flat]];
   float opacity [[flat]];
+  float4 glyph_fade [[flat]];
 };
 
 vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
@@ -738,7 +749,7 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
       device_position,
       tile_position,
       sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
-      sprite.opacity};
+      sprite.opacity, glyph_fade_params(sprite.glyph_fade)};
 }
 
 fragment float4 polychrome_sprite_fragment(
@@ -749,8 +760,9 @@ fragment float4 polychrome_sprite_fragment(
                                           min_filter::linear);
   float4 color =
       atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  float opacity = input.opacity * glyph_opacity(input.position.y, input.glyph_fade);
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-    return float4(color.rgb, color.a * input.opacity);
+    return float4(color.rgb, color.a * opacity);
   }
 
   PolychromeSprite sprite = sprites[input.sprite_id];
@@ -762,7 +774,7 @@ fragment float4 polychrome_sprite_fragment(
   }
   float distance =
       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-  color.a *= input.opacity * saturate(0.5 - distance);
+  color.a *= opacity * saturate(0.5 - distance);
   return color;
 }
 

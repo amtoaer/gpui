@@ -1251,6 +1251,10 @@ float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
 **
 */
 
+float glyph_opacity(float y, float4 fade) {
+    return fade.z == 0.0f ? fade.w : fade.w * saturate(min(y - fade.x, fade.y - y) * fade.z);
+}
+
 struct MonochromeSprite {
     uint order;
     uint pad;
@@ -1259,6 +1263,7 @@ struct MonochromeSprite {
     Bounds content_mask;
     Hsla color;
     TransformationMatrix transformation;
+    float4 glyph_fade;
 };
 
 struct MonochromeSpriteFragmentInput {
@@ -1266,6 +1271,7 @@ struct MonochromeSpriteFragmentInput {
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
     float4 clip_distance: SV_ClipDistance;
+    nointerpolation float4 glyph_fade: TEXCOORD2;
 };
 
 StructuredBuffer<MonochromeSprite> mono_sprites: register(t1);
@@ -1281,6 +1287,7 @@ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_Vertex
     float4 color = hsla_to_rgba(sprite.color);
 
     MonochromeSpriteFragmentInput output;
+    output.glyph_fade = sprite.glyph_fade;
     output.position = device_position;
     output.tile_position = tile_position;
     output.color = color;
@@ -1341,7 +1348,7 @@ float3 apply_contrast_and_gamma_correction3(float3 sample, float3 color, float e
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
     float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
     float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
-    return float4(input.color.rgb, input.color.a * alpha_corrected);
+    return float4(input.color.rgb, input.color.a * alpha_corrected * glyph_opacity(input.position.y, input.glyph_fade));
 }
 
 MonochromeSpriteFragmentInput subpixel_sprite_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
@@ -1357,7 +1364,7 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 
     SubpixelSpriteFragmentOutput output;
     output.foreground = float4(input.color.rgb, 1.0f);
-    output.alpha = float4(input.color.a * alpha_corrected, 1.0f);
+    output.alpha = float4(input.color.a * alpha_corrected * glyph_opacity(input.position.y, input.glyph_fade), 1.0f);
     return output;
 }
 
@@ -1376,6 +1383,7 @@ struct PolychromeSprite {
     Bounds bounds;
     Bounds content_mask;
     Corners corner_radii;
+    float4 glyph_fade;
 };
 
 struct PolychromeSpriteFragmentInput {
@@ -1383,6 +1391,7 @@ struct PolychromeSpriteFragmentInput {
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     nointerpolation float opacity: TEXCOORD1;
+    nointerpolation float4 glyph_fade: TEXCOORD2;
 };
 
 StructuredBuffer<PolychromeSprite> poly_sprites: register(t1);
@@ -1396,6 +1405,7 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
     float2 tile_position = to_tile_position(vertex.unit_vertex, sprite.tile);
 
     PolychromeSpriteFragmentInput output;
+    output.glyph_fade = sprite.glyph_fade;
     output.position = device_position;
     output.tile_position = tile_position;
     bool simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
@@ -1405,9 +1415,10 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
 }
 
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
+    float opacity = input.opacity * glyph_opacity(input.position.y, input.glyph_fade);
     float4 color = t_sprite.Sample(s_sprite, input.tile_position);
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-        return float4(color.rgb, color.a * input.opacity);
+        return float4(color.rgb, color.a * opacity);
     }
 
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
@@ -1415,6 +1426,6 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-    color.a *= input.opacity * saturate(0.5 - distance);
+    color.a *= opacity * saturate(0.5 - distance);
     return color;
 }

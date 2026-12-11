@@ -12,7 +12,7 @@ use crate::{
     BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
     Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
     Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
+    GlyphFade, GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
     MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
@@ -5795,6 +5795,29 @@ impl Window {
         transformation: TransformationMatrix,
         color: Hsla,
     ) -> Result<()> {
+        self.paint_glyph_with_transformation_and_fade(
+            origin,
+            font_id,
+            glyph_id,
+            font_size,
+            transformation,
+            color,
+            GlyphFade::default(),
+        )
+    }
+
+    /// Like [`Self::paint_glyph_with_transformation`], with a per-pixel vertical fade.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_glyph_with_transformation_and_fade(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        transformation: TransformationMatrix,
+        color: Hsla,
+        glyph_fade: GlyphFade,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -5837,6 +5860,7 @@ impl Window {
 
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
+                    glyph_fade,
                     order: 0,
                     pad: 0,
                     bounds,
@@ -5847,6 +5871,7 @@ impl Window {
                 });
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
+                    glyph_fade,
                     order: 0,
                     animation: SpriteAnimationId::NONE,
                     bounds,
@@ -5896,6 +5921,18 @@ impl Window {
         glyph_id: GlyphId,
         font_size: Pixels,
     ) -> Result<()> {
+        self.paint_emoji_with_fade(origin, font_id, glyph_id, font_size, GlyphFade::default())
+    }
+
+    /// Like [`Self::paint_emoji`], with a per-pixel vertical fade.
+    pub fn paint_emoji_with_fade(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        glyph_fade: GlyphFade,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
@@ -5924,6 +5961,7 @@ impl Window {
             let opacity = self.element_opacity();
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
+                glyph_fade,
                 order: 0,
                 pad: 0,
                 grayscale: false.into(),
@@ -6005,6 +6043,7 @@ impl Window {
             .map_size(|size| size.ceil());
 
         let sprite = MonochromeSprite {
+            glyph_fade: GlyphFade::default(),
             order: 0,
             animation: SpriteAnimationId::NONE,
             bounds: final_bounds,
@@ -6134,6 +6173,7 @@ impl Window {
         let opacity = self.element_opacity();
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
+            glyph_fade: GlyphFade::default(),
             order: 0,
             pad: 0,
             grayscale: grayscale.into(),

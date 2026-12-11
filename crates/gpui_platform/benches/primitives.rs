@@ -344,6 +344,7 @@ fn insert_primitives(scene: &mut Scene, rectangles: &[Rectangle]) {
                     let origin = bounds.origin
                         + point(glyph_size * (glyph as f32 * 0.6), gpui::ScaledPixels(0.));
                     scene.insert_primitive(gpui::MonochromeSprite {
+                        glyph_fade: Default::default(),
                         order: 0,
                         animation: gpui::SpriteAnimationId::NONE,
                         tile: glyph_tile(index + glyph),

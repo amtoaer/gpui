@@ -1069,6 +1069,45 @@ impl Default for TransformationMatrix {
     }
 }
 
+/// Vertical opacity ramp in window-relative device pixels, independent of glyph transforms.
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[repr(C)]
+pub struct GlyphFade {
+    top: f32,
+    bottom: f32,
+    inverse_depth: f32,
+    opacity: f32,
+}
+
+impl GlyphFade {
+    /// Fade inward from either specified edge over `depth`, multiplying the result by `opacity`.
+    /// A missing edge does not fade. A zero depth applies only the uniform opacity.
+    pub fn vertical(
+        top: Option<ScaledPixels>,
+        bottom: Option<ScaledPixels>,
+        depth: ScaledPixels,
+        opacity: f32,
+    ) -> Self {
+        Self {
+            top: top.map_or(-f32::MAX, |y| y.0),
+            bottom: bottom.map_or(f32::MAX, |y| y.0),
+            inverse_depth: if depth.0 > 0. { depth.0.recip() } else { 0. },
+            opacity: opacity.clamp(0., 1.),
+        }
+    }
+}
+
+impl Default for GlyphFade {
+    fn default() -> Self {
+        Self {
+            top: 0.,
+            bottom: 0.,
+            inverse_depth: 0.,
+            opacity: 1.,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -1080,6 +1119,7 @@ pub struct MonochromeSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+    pub glyph_fade: GlyphFade,
 }
 
 /// Refers to an animation of the scene a sprite is inserted into.
@@ -1145,6 +1185,7 @@ pub struct SubpixelSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub color: Hsla,
     pub transformation: TransformationMatrix,
+    pub glyph_fade: GlyphFade,
 }
 
 impl From<SubpixelSprite> for Primitive {
@@ -1165,6 +1206,7 @@ pub struct PolychromeSprite {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
+    pub glyph_fade: GlyphFade,
 }
 
 impl From<PolychromeSprite> for Primitive {
@@ -1386,6 +1428,7 @@ mod tests {
         let bounds = square(0.);
         scene.insert_animated_sprite(
             MonochromeSprite {
+                glyph_fade: Default::default(),
                 order: 0,
                 animation: SpriteAnimationId::NONE,
                 tile: AtlasTile {

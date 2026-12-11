@@ -3103,6 +3103,55 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn glyph_fade_uses_window_coordinates_inside_a_clip() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let dimensions = device_size(32, 32);
+        let tile = renderer
+            .sprite_atlas()
+            .get_or_insert_with(
+                gpui::RenderSvgParams {
+                    path: "fade-test".into(),
+                    size: dimensions,
+                }
+                .into(),
+                &mut || Ok(Some((dimensions, vec![255; 32 * 32].into()))),
+            )?
+            .unwrap();
+        let background = solid_quad(0., 0., 32., 32., gpui::black());
+        let bounds = background.bounds;
+        let mut scene = Scene::default();
+        scene.insert_primitive(background);
+        scene.insert_primitive(MonochromeSprite {
+            order: 0,
+            animation: gpui::SpriteAnimationId::NONE,
+            tile,
+            bounds,
+            content_mask: ContentMask {
+                bounds: solid_quad(8., 4., 16., 24., gpui::black()).bounds,
+            },
+            color: gpui::white(),
+            transformation: Default::default(),
+            glyph_fade: gpui::GlyphFade::vertical(
+                Some(4.5.into()),
+                Some(27.5.into()),
+                8.0.into(),
+                1.,
+            ),
+        });
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, dimensions)?;
+        assert_pixel(&image, 16, 4, BLACK);
+        assert_pixel(&image, 16, 27, BLACK);
+        assert_pixel(&image, 16, 16, [255; 4]);
+        assert_pixel(&image, 7, 16, BLACK);
+        let ramp = |y| image.get_pixel(16, y).0[0];
+        assert!(ramp(6) < ramp(8) && ramp(8) < ramp(10));
+        assert_eq!(ramp(8), ramp(23));
+        Ok(())
+    }
+
     #[cfg(all(target_os = "linux", feature = "bench-support"))]
     #[test]
     fn headless_renderer_measures_each_rendered_frame_on_the_gpu() -> anyhow::Result<()> {
@@ -3343,9 +3392,9 @@ mod tests {
         assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
         assert_eq!(std::mem::size_of::<PathPaint>(), 28 * 4);
         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
-        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 24 * 4);
+        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
+        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 28 * 4);
     }
 
     #[test]

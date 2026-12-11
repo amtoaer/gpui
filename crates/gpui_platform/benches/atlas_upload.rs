@@ -223,6 +223,7 @@ fn tile_scene(tile: AtlasTile) -> Scene {
     let mut scene = Scene::default();
     match tile.texture_id.kind {
         AtlasTextureKind::Monochrome => scene.insert_primitive(MonochromeSprite {
+            glyph_fade: Default::default(),
             order: 0,
             animation: gpui::SpriteAnimationId::NONE,
             tile,
@@ -237,6 +238,7 @@ fn tile_scene(tile: AtlasTile) -> Scene {
             transformation: TransformationMatrix::default(),
         }),
         AtlasTextureKind::Polychrome => scene.insert_primitive(PolychromeSprite {
+            glyph_fade: Default::default(),
             order: 0,
             pad: 0,
             tile,
