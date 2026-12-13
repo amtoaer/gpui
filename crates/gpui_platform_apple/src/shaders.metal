@@ -727,6 +727,8 @@ struct PolychromeSpriteFragmentInput {
   float opacity [[flat]];
   float4 glyph_fade [[flat]];
   float4 tile_limits [[flat]];
+  float4 fade_color [[flat]];
+  float fade_x;
 };
 
 vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
@@ -748,12 +750,16 @@ vertex PolychromeSpriteFragmentInput polychrome_sprite_vertex(
   float2 tile_position = (origin + clipped.unit_vertex * size) / atlas;
   bool simple =
       !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+  ImageFade fade = sprite.image_fade;
+  float3 rgb = float3(fade.rgb & 255u, (fade.rgb >> 8) & 255u, (fade.rgb >> 16) & 255u);
   return PolychromeSpriteFragmentInput{
       device_position,
       tile_position,
       sprite_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
       sprite.opacity, glyph_fade_params(sprite.glyph_fade),
-      float4((origin + 0.5f) / atlas, (origin + size - 0.5f) / atlas)};
+      float4((origin + 0.5f) / atlas, (origin + size - 0.5f) / atlas),
+      float4(rgb / 255.0f, fade.opacity),
+      (clipped.unit_vertex.x - fade.start) * fade.inverse_width};
 }
 
 fragment float4 polychrome_sprite_fragment(
@@ -764,6 +770,11 @@ fragment float4 polychrome_sprite_fragment(
                                           min_filter::linear);
   float2 uv = clamp(input.tile_position, input.tile_limits.xy, input.tile_limits.zw);
   float4 color = atlas_texture.sample(atlas_texture_sampler, uv);
+  if (input.fade_color.a > 0.0f) {
+    float amount = smoothstep(0.0f, 1.0f, input.fade_x) * input.fade_color.a;
+    color.rgb = mix(color.rgb, input.fade_color.rgb, amount) +
+                dither_offset(input.position.xy) * (0.5f / 255.0f);
+  }
   float opacity = input.opacity * glyph_opacity(input.position.y, input.glyph_fade);
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return float4(color.rgb, color.a * opacity);

@@ -238,6 +238,7 @@ fn tile_scene(tile: AtlasTile) -> Scene {
             transformation: TransformationMatrix::default(),
         }),
         AtlasTextureKind::Polychrome => scene.insert_primitive(PolychromeSprite {
+            image_fade: Default::default(),
             glyph_fade: Default::default(),
             order: 0,
             pad: 0,

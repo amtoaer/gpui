@@ -273,7 +273,7 @@ fn load_mono_sprite(instance_id: u32) -> MonochromeSprite {
 }
 
 fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
-    var cursor = instance_cursor(instance_id * 28u);
+    var cursor = instance_cursor(instance_id * 32u);
     return PolychromeSprite(
         read_word(&cursor),
         read_word(&cursor),
@@ -284,5 +284,6 @@ fn load_poly_sprite(instance_id: u32) -> PolychromeSprite {
         read_bounds(&cursor),
         read_corners(&cursor),
         vec4<f32>(read_vec2_f32(&cursor), read_vec2_f32(&cursor)),
+        ImageFade(read_word(&cursor), read_f32(&cursor), read_f32(&cursor), read_f32(&cursor)),
     );
 }

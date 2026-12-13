@@ -38,12 +38,14 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Breaking changes
 
+- gpui: Direct `PolychromeSprite` literals now require `image_fade: Default::default()` for unchanged output.
 - gpui: Direct sprite struct literals now require `glyph_fade: Default::default()` for unchanged output.
 
 - gpui_platform: Rename the platform backend and renderer crates: `gpui_macos`, `gpui_windows`, `gpui_linux`, `gpui_ios`, `gpui_web` and `gpui_apple` are now `gpui_platform_macos`, `gpui_platform_windows`, `gpui_platform_linux`, `gpui_platform_ios`, `gpui_platform_web` and `gpui_platform_apple`; `gpui_wgpu` and `gpui_d3d11` are now `gpui_renderer_wgpu` and `gpui_renderer_d3d11`; and `scheduler` is now `gpui_scheduler`. Update dependencies and `use` paths that name these crates directly. ([#284](https://github.com/zed-industries/gpui/pull/284))
 
 ### Added
 
+- gpui: Add `StyledImage::image_fade` and `Window::paint_image_with_fade` for dithered horizontal color fades.
 - gpui: Support per-pixel vertical fades when painting transformed glyphs and emoji.
 
 - gpui_platform_linux: Skip unchanged frames and redraw and present damaged regions on Wayland and X11. Other platforms retain full-frame rendering.

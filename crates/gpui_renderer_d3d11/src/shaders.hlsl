@@ -1374,6 +1374,13 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 **
 */
 
+struct ImageFade {
+    uint rgb;
+    float opacity;
+    float start;
+    float inverse_width;
+};
+
 struct PolychromeSprite {
     uint order;
     uint pad;
@@ -1384,6 +1391,7 @@ struct PolychromeSprite {
     Bounds content_mask;
     Corners corner_radii;
     float4 glyph_fade;
+    ImageFade image_fade;
 };
 
 struct PolychromeSpriteFragmentInput {
@@ -1393,6 +1401,8 @@ struct PolychromeSpriteFragmentInput {
     nointerpolation float opacity: TEXCOORD1;
     nointerpolation float4 glyph_fade: TEXCOORD2;
     nointerpolation float4 tile_limits: TEXCOORD3;
+    nointerpolation float4 fade_color: TEXCOORD4;
+    float fade_x: TEXCOORD5;
 };
 
 StructuredBuffer<PolychromeSprite> poly_sprites: register(t1);
@@ -1409,6 +1419,10 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
     float2 size = float2(sprite.tile.bounds.size);
 
     PolychromeSpriteFragmentInput output;
+    ImageFade fade = sprite.image_fade;
+    float3 rgb = float3(fade.rgb & 255u, (fade.rgb >> 8) & 255u, (fade.rgb >> 16) & 255u);
+    output.fade_color = float4(rgb / 255.0, fade.opacity);
+    output.fade_x = (vertex.unit_vertex.x - fade.start) * fade.inverse_width;
     output.glyph_fade = sprite.glyph_fade;
     output.position = device_position;
     output.tile_position = (origin + vertex.unit_vertex * size) / atlas_size;
@@ -1423,6 +1437,10 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     float opacity = input.opacity * glyph_opacity(input.position.y, input.glyph_fade);
     float2 uv = clamp(input.tile_position, input.tile_limits.xy, input.tile_limits.zw);
     float4 color = t_sprite.Sample(s_sprite, uv);
+    if (input.fade_color.a > 0.0) {
+        float amount = smoothstep(0.0, 1.0, input.fade_x) * input.fade_color.a;
+        color.rgb = lerp(color.rgb, input.fade_color.rgb, amount) + dither_offset(input.position.xy) * (0.5 / 255.0);
+    }
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return float4(color.rgb, color.a * opacity);
     }

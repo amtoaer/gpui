@@ -1420,6 +1420,13 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 // --- polychrome sprites --- //
 
+struct ImageFade {
+    rgb: u32,
+    opacity: f32,
+    start: f32,
+    inverse_width: f32,
+}
+
 struct PolychromeSprite {
     order: u32,
     pad: u32,
@@ -1430,6 +1437,7 @@ struct PolychromeSprite {
     content_mask: Bounds,
     corner_radii: Corners,
     glyph_fade: vec4<f32>,
+    image_fade: ImageFade,
 }
 
 
@@ -1440,6 +1448,8 @@ struct PolySpriteVarying {
     @location(2) @interpolate(flat) opacity: f32,
     @location(3) @interpolate(flat) tile_limits: vec4<f32>,
     @location(4) @interpolate(flat) glyph_fade: vec4<f32>,
+    @location(5) @interpolate(flat) fade_color: vec4<f32>,
+    @location(6) fade_x: f32,
 }
 
 @vertex
@@ -1450,6 +1460,9 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     var out = PolySpriteVarying();
     out.glyph_fade = sprite.glyph_fade;
     let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
+    let fade = sprite.image_fade;
+    out.fade_color = vec4<f32>(unpack4x8unorm(fade.rgb).rgb, fade.opacity);
+    out.fade_x = (clipped.unit_vertex.x - fade.start) * fade.inverse_width;
     out.position = to_device_position_impl(clipped.position);
     let atlas_size = vec2<f32>(textureDimensions(t_sprite, 0));
     let origin = vec2<f32>(sprite.tile.bounds.origin);
@@ -1467,6 +1480,12 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     let uv = clamp(input.tile_position, input.tile_limits.xy, input.tile_limits.zw);
     var color = textureSample(t_sprite, s_sprite, uv);
+    if (input.fade_color.a > 0.0) {
+        let amount = smoothstep(0.0, 1.0, input.fade_x) * input.fade_color.a;
+        let rgb = mix(color.rgb, input.fade_color.rgb, amount);
+        // Half a quantization step in each direction, anchored to device pixels.
+        color = vec4<f32>(rgb + dither_offset(input.position.xy) * (0.5 / 255.0), color.a);
+    }
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
         return blend_color(color, input.opacity * glyph_opacity(input.position.y, input.glyph_fade));
     }

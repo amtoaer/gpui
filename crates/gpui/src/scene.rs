@@ -1194,6 +1194,34 @@ impl From<SubpixelSprite> for Primitive {
     }
 }
 
+/// A smooth, dithered horizontal mix toward a solid color. Disabled by default.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct ImageFade {
+    rgb: u32,
+    opacity: f32,
+    start: f32,
+    inverse_width: f32,
+}
+
+impl ImageFade {
+    /// Ramp from no tint at `start` to the color's alpha at `end`, without changing
+    /// image alpha. Positions are fractions of the fitted image's visible width,
+    /// before ancestor clipping. An empty range disables the effect.
+    pub fn horizontal(start: f32, end: f32, color: crate::Rgba) -> Self {
+        if end <= start {
+            return Self::default();
+        }
+        let [r, g, b] = [color.r, color.g, color.b].map(|c| (c * 255.).round() as u8);
+        Self {
+            rgb: u32::from_le_bytes([r, g, b, 0]),
+            opacity: color.a,
+            start,
+            inverse_width: (end - start).recip(),
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(C)]
 #[expect(missing_docs)]
@@ -1207,6 +1235,7 @@ pub struct PolychromeSprite {
     pub content_mask: ContentMask<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
     pub glyph_fade: GlyphFade,
+    pub image_fade: ImageFade,
 }
 
 impl From<PolychromeSprite> for Primitive {

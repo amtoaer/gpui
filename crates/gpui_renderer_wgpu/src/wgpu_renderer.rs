@@ -3131,6 +3131,7 @@ mod tests {
         let mut scene = Scene::default();
         scene.insert_primitive(background);
         scene.insert_primitive(PolychromeSprite {
+            image_fade: Default::default(),
             order: 0,
             pad: 0,
             tile,
@@ -3147,6 +3148,56 @@ mod tests {
         for (x, y) in [(26, 13), (0, 13), (13, 0), (13, 26)] {
             assert_pixel(&image, x, y, BLACK);
         }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn image_fade_mixes_rgb_and_dithers_inside_a_clip() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let tile = renderer
+            .sprite_atlas()
+            .get_or_insert_with(
+                gpui::RenderImageParams {
+                    image_id: gpui::ImageId(0),
+                    frame_index: 0,
+                }
+                .into(),
+                &mut || Ok(Some((device_size(1, 1), vec![0, 0, 0, 255].into()))),
+            )?
+            .context("missing image tile")?;
+        let mut scene = Scene::default();
+        let background = solid_quad(0., 0., 80., 8., gpui::blue());
+        let clip = solid_quad(24., 0., 48., 8., gpui::black()).bounds;
+        scene.insert_primitive(background);
+        scene.insert_primitive(PolychromeSprite {
+            image_fade: gpui::ImageFade::horizontal(0.25, 0.75, gpui::rgb(0xff0000).alpha(0.5)),
+            order: 0,
+            pad: 0,
+            tile,
+            grayscale: false.into(),
+            opacity: 1.,
+            bounds: solid_quad(8., 0., 64., 8., gpui::black()).bounds,
+            content_mask: ContentMask { bounds: clip },
+            corner_radii: Default::default(),
+            glyph_fade: Default::default(),
+        });
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, device_size(80, 8))?;
+        assert_pixel(&image, 23, 0, BLUE);
+        assert_pixel(&image, 24, 0, BLACK);
+        // At half strength, one 4x4 screen-space cell averages exactly 127.5 red.
+        let mut sum = 0;
+        for y in 0..4 {
+            for x in 64..68 {
+                let [r, g, b, a] = image.get_pixel(x, y).0;
+                assert_eq!([g, b, a], [0, 0, 255]);
+                assert!(matches!(r, 127 | 128));
+                sum += u32::from(r);
+            }
+        }
+        assert_eq!(sum, 2040);
+        assert_pixel(&image, 40, 0, [67, 0, 0, 255]);
         Ok(())
     }
 
@@ -3441,7 +3492,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 32 * 4);
         assert_eq!(std::mem::size_of::<SubpixelSprite>(), 32 * 4);
-        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 28 * 4);
+        assert_eq!(std::mem::size_of::<PolychromeSprite>(), 32 * 4);
     }
 
     #[test]

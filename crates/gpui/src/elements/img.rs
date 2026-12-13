@@ -1,9 +1,9 @@
 use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
-    Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource, SharedString,
-    SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image, decode_static_image,
-    decode_webp_image, px,
+    Entity, GlobalElementId, Hitbox, Image, ImageCache, ImageFade, InspectorElementId,
+    InteractiveElement, Interactivity, LayoutId, Length, ObjectFit, Pixels, RenderImage, Resource,
+    SharedString, SharedUri, StyleRefinement, Styled, Task, Window, decode_gif_image,
+    decode_static_image, decode_webp_image, px,
 };
 use anyhow::{Result, anyhow};
 
@@ -139,6 +139,7 @@ where
 /// The style of an image element.
 pub struct ImageStyle {
     grayscale: bool,
+    image_fade: ImageFade,
     object_fit: ObjectFit,
     loading: Option<Box<dyn Fn() -> AnyElement>>,
     fallback: Option<Box<dyn Fn() -> AnyElement>>,
@@ -148,6 +149,7 @@ impl Default for ImageStyle {
     fn default() -> Self {
         Self {
             grayscale: false,
+            image_fade: ImageFade::default(),
             object_fit: ObjectFit::Contain,
             loading: None,
             fallback: None,
@@ -163,6 +165,12 @@ pub trait StyledImage: Sized {
     /// Set the image to be displayed in grayscale.
     fn grayscale(mut self, grayscale: bool) -> Self {
         self.image_style().grayscale = grayscale;
+        self
+    }
+
+    /// Mix the image toward a color with a screen-space dithered fade.
+    fn image_fade(mut self, fade: ImageFade) -> Self {
+        self.image_style().image_fade = fade;
         self
     }
 
@@ -504,13 +512,14 @@ impl Element for Img {
                         .get_bounds(bounds, data.size(layout_state.frame_index));
                     let corner_radii = style.corner_radii.to_pixels(window.rem_size());
                     window
-                        .paint_image(
+                        .paint_image_with_fade(
                             bounds,
                             new_bounds,
                             corner_radii,
                             data,
                             layout_state.frame_index,
                             self.style.grayscale,
+                            self.style.image_fade,
                         )
                         .log_err();
                 } else if let Some(replacement) = &mut layout_state.replacement {
