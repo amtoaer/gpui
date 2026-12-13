@@ -3105,6 +3105,53 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn upscaled_image_does_not_sample_neighboring_texels() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        // Surround the transparent edges of a 3x3 image with opaque white atlas neighbors.
+        let pixels = image::RgbaImage::from_fn(5, 5, |x, y| {
+            let opaque = x == 0 || x == 4 || y == 0 || y == 4 || (x, y) == (2, 2);
+            image::Rgba([255, 255, 255, if opaque { 255 } else { 0 }])
+        });
+        let mut tile = renderer
+            .sprite_atlas()
+            .get_or_insert_with(
+                gpui::RenderImageParams {
+                    image_id: gpui::ImageId(0),
+                    frame_index: 0,
+                }
+                .into(),
+                &mut || Ok(Some((device_size(5, 5), pixels.as_raw().as_slice().into()))),
+            )?
+            .context("missing image tile")?;
+        tile.bounds.origin.x.0 += 1;
+        tile.bounds.origin.y.0 += 1;
+        tile.bounds.size = device_size(3, 3);
+        let background = solid_quad(0., 0., 27., 27., gpui::black());
+        let bounds = background.bounds;
+        let mut scene = Scene::default();
+        scene.insert_primitive(background);
+        scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            tile,
+            grayscale: false.into(),
+            opacity: 1.,
+            bounds,
+            content_mask: ContentMask { bounds },
+            corner_radii: Default::default(),
+            glyph_fade: Default::default(),
+        });
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, device_size(27, 27))?;
+        assert_pixel(&image, 13, 13, [255; 4]);
+        for (x, y) in [(26, 13), (0, 13), (13, 0), (13, 26)] {
+            assert_pixel(&image, x, y, BLACK);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn glyph_fade_uses_window_coordinates_inside_a_clip() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
         let dimensions = device_size(32, 32);

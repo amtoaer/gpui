@@ -55,6 +55,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Fixed
 
+- gpui: Prevent thin lines from neighboring atlas images bleeding into the edges of enlarged images.
 - gpui: Moving a window without changing its viewport or pointer hit target no longer forces a full redraw.
 - gpui_renderer_wgpu: Shape and rasterize variable fonts at the selected weight.
 
