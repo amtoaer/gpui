@@ -4356,8 +4356,7 @@ impl Window {
         {
             let change =
                 crate::SceneDamage::between(&self.rendered_frame.scene, &self.next_frame.scene);
-            self.pending_damage =
-                mem::replace(&mut self.pending_damage, crate::SceneDamage::Unchanged).union(change);
+            self.pending_damage = self.pending_damage.union(change);
         } else {
             self.pending_damage = crate::SceneDamage::Full;
         }
@@ -9240,13 +9239,11 @@ mod tests {
                     let crate::SceneDamage::Rects(rects) = &window.pending_damage else {
                         panic!("expected localized damage")
                     };
-                    for changed in [10., 40., x] {
-                        assert!(rects.as_slice().iter().any(|r| {
-                            r.contains(
-                                &point(px(changed + 1.), px(1.)).scale(window.scale_factor()),
-                            )
-                        }));
-                    }
+                    assert_eq!(
+                        rects.bounds(),
+                        Bounds::from_corners(point(px(10.), px(0.)), point(px(x + 10.), px(10.)))
+                            .scale(window.scale_factor())
+                    );
                 })
                 .unwrap();
             platform.0.lock().damage_result = Some(succeeds);

@@ -48,11 +48,12 @@ renames **Unreleased** to the version and date, and starts a new empty
 - gpui: Add `StyledImage::image_fade` and `Window::paint_image_with_fade` for dithered horizontal color fades.
 - gpui: Support per-pixel vertical fades when painting transformed glyphs and emoji.
 
-- gpui_platform_linux: Skip unchanged frames and redraw and present damaged regions on Wayland and X11. Other platforms retain full-frame rendering.
+- gpui_platform_linux: Skip unchanged frames and redraw and present a single bounding rectangle on Wayland and X11. Other platforms retain full-frame rendering.
 - gpui: Paint glyph sprites with a transformation without rasterizing at each animation scale.
 
 ### Changed
 
+- gpui: Compute Linux damage from clipped paint operations rather than assigned draw orders. Use `SceneDamage::between` instead of `between_with_order_tolerance`; `GPUI_EXPERIMENTAL_ORDER_TOLERANT_DAMAGE` no longer applies.
 - gpui: Inactive window throttling is opt-in and can be changed with `Window::set_inactive_frame_interval`.
 
 ### Fixed

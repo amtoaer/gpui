@@ -1451,7 +1451,62 @@ mod tests {
     }
 
     #[test]
-    fn animation_damage_covers_both_poses_without_a_scene_rebuild() {
+    fn damage_resyncs_between_clipped_insertions() {
+        let scene = |highlighted| {
+            let mut scene = Scene::default();
+            if highlighted {
+                scene.insert_primitive(Quad {
+                    content_mask: ContentMask { bounds: square(7.) },
+                    ..quad(0.)
+                });
+            }
+            scene.insert_primitive(quad(120.));
+            if highlighted {
+                scene.insert_primitive(quad(80.));
+            }
+            scene.finish();
+            scene
+        };
+        let before = scene(false);
+        let after = scene(true);
+        for damage in [
+            SceneDamage::between(&before, &after),
+            SceneDamage::between(&after, &before),
+        ] {
+            let SceneDamage::Rects(rects) = damage else {
+                panic!("expected partial damage");
+            };
+            assert_eq!(rects.as_slice(), &[square(7.).union(&square(80.))]);
+        }
+    }
+
+    #[test]
+    fn damage_includes_primitives_reordered_by_layer_boundaries() {
+        // Both streams start and end with a layer marker. Only the second
+        // groups the overlapping primitives, so its quad goes below the line.
+        let mut before = Scene::default();
+        before.push_layer();
+        before.pop_layer();
+        before.insert_primitive(underline(0.));
+        before.insert_primitive(quad(0.));
+        before.push_layer();
+        before.pop_layer();
+        assert_eq!(batch_labels(&mut before), ["underlines (1)", "quads (1)"]);
+        let mut after = Scene::default();
+        after.push_layer();
+        after.replay(2..4, &before);
+        after.pop_layer();
+        assert_eq!(batch_labels(&mut after), ["quads (1)", "underlines (1)"]);
+        for damage in [
+            SceneDamage::between(&before, &after),
+            SceneDamage::between(&after, &before),
+        ] {
+            assert!(damage.contains_point(&square(0.).center()));
+        }
+    }
+
+    #[test]
+    fn animation_damage_covers_live_poses_across_rebuilds() {
         use crate::{AtlasTextureKind, TileId, Transformation, px};
         let mut scene = Scene::default();
         let bounds = square(0.);
@@ -1491,6 +1546,19 @@ mod tests {
         let new = sprite.transformation.transform_bounds(bounds);
         assert!(!new.intersects(&bounds));
         assert!(damage.contains_point(&new.center()));
+
+        // The recorded paint operation still holds the original pose.
+        let mut rebuilt = Scene::default();
+        rebuilt.replay(0..scene.len(), &scene);
+        rebuilt.finish();
+        assert!(matches!(
+            SceneDamage::between(&rebuilt, &rebuilt),
+            SceneDamage::Unchanged
+        ));
+        let change = SceneDamage::between(&scene, &rebuilt);
+        assert!(change.contains_point(&new.center()));
+        assert!(change.contains_point(&bounds.center()));
+        assert!(SceneDamage::between(&scene, &Scene::default()).contains_point(&new.center()));
     }
 
     #[test]
