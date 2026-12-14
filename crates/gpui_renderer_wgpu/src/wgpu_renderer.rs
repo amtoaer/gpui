@@ -269,6 +269,34 @@ enum RendererState {
     Released,
 }
 
+#[derive(Default)]
+struct FrameCache {
+    // Newest first. Images older than the retained history get a full redraw.
+    history: SmallVec<[SceneDamage; 4]>,
+    retained: Option<(wgpu::Texture, wgpu::TextureView)>,
+}
+
+impl FrameCache {
+    fn damage_for_age(&self, age: u32, change: SceneDamage) -> SceneDamage {
+        // The image already includes the change from its own presentation.
+        let Some((_, newer)) = self
+            .history
+            .get(..age as usize)
+            .and_then(|frames| frames.split_last())
+        else {
+            return SceneDamage::Full;
+        };
+        newer.iter().copied().fold(change, SceneDamage::union)
+    }
+
+    fn record_present(&mut self, change: SceneDamage) {
+        if self.history.len() == self.history.inline_size() {
+            self.history.pop();
+        }
+        self.history.insert(0, change);
+    }
+}
+
 pub struct WgpuRenderer {
     /// Shared GPU context for device recovery coordination (unused on WASM).
     #[allow(dead_code)]
@@ -278,7 +306,7 @@ pub struct WgpuRenderer {
     compositor_gpu: Option<CompositorGpuHint>,
     state: RendererState,
     surface_config: wgpu::SurfaceConfiguration,
-    retained_frame: Option<(wgpu::Texture, wgpu::TextureView)>,
+    frame_cache: FrameCache,
     atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
@@ -487,9 +515,15 @@ impl WgpuRenderer {
             );
         }
 
+        let preserve_contents = cfg!(any(target_os = "linux", target_os = "freebsd"))
+            && adapter.get_info().backend == wgpu::Backend::Vulkan;
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if !preserve_contents {
+            usage |= surface_caps.usages & wgpu::TextureUsages::COPY_DST;
+        }
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | (surface_caps.usages & wgpu::TextureUsages::COPY_DST),
+            preserve_contents,
+            usage,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -533,7 +567,7 @@ impl WgpuRenderer {
             compositor_gpu,
             state: RendererState::Ready { surface, core },
             surface_config,
-            retained_frame: None,
+            frame_cache: FrameCache::default(),
             atlas,
             transparent_alpha_mode,
             opaque_alpha_mode,
@@ -1083,6 +1117,7 @@ impl WgpuRenderer {
                 width, height, self.max_texture_size, clamped_width, clamped_height
             );
         }
+        self.frame_cache = FrameCache::default();
         self.surface_config.width = clamped_width.max(1);
         self.surface_config.height = clamped_height.max(1);
 
@@ -1093,7 +1128,7 @@ impl WgpuRenderer {
 
     pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
         if self.is_bgr != is_bgr {
-            self.retained_frame = None;
+            self.frame_cache = FrameCache::default();
         }
         self.is_bgr = is_bgr;
         if let Some(core) = self.core_mut() {
@@ -1110,7 +1145,7 @@ impl WgpuRenderer {
         if new_alpha_mode == self.surface_config.alpha_mode {
             return;
         }
-        self.retained_frame = None;
+        self.frame_cache = FrameCache::default();
         self.surface_config.alpha_mode = new_alpha_mode;
         let format = self.surface_config.format;
 
@@ -1160,7 +1195,7 @@ impl WgpuRenderer {
         self.draw_with_damage(scene, None)
     }
 
-    /// Redraws changed pixels into a retained texture. Swapchain images themselves are not persistent.
+    /// Redraws changes since the acquired image was last presented, or uses a retained texture.
     pub fn draw_with_damage(&mut self, scene: &Scene, damage: Option<&SceneDamage>) -> bool {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
@@ -1185,7 +1220,7 @@ impl WgpuRenderer {
             self.device_errors
                 .observe_error(&mut self.observed_error_generation)
         }) {
-            self.retained_frame = None;
+            self.frame_cache = FrameCache::default();
             self.failed_frame_count += 1;
             log::error!(
                 "GPU error during frame (failure {} of 10): {error}",
@@ -1210,12 +1245,12 @@ impl WgpuRenderer {
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 // Textures must be destroyed before the surface can be reconfigured.
                 drop(frame);
-                self.retained_frame = None;
+                self.frame_cache = FrameCache::default();
                 surface.configure(&core.resources.device, &self.surface_config);
                 return false;
             }
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.retained_frame = None;
+                self.frame_cache = FrameCache::default();
                 surface.configure(&core.resources.device, &self.surface_config);
                 return false;
             }
@@ -1234,61 +1269,74 @@ impl WgpuRenderer {
             width: DevicePixels(frame.texture.width() as i32),
             height: DevicePixels(frame.texture.height() as i32),
         };
-        let damage = damage.filter(|_| {
-            self.surface_config
+        let width = frame.texture.width();
+        let height = frame.texture.height();
+        let target = wgpu::Rect {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        };
+        let change = damage.copied().unwrap_or(SceneDamage::Full);
+        let redraw = if self.surface_config.preserve_contents {
+            self.frame_cache.damage_for_age(frame.buffer_age(), change)
+        } else if damage.is_some()
+            && self
+                .surface_config
                 .usage
                 .contains(wgpu::TextureUsages::COPY_DST)
-        });
-        if let Some(damage) = damage {
-            let width = frame.texture.width();
-            let height = frame.texture.height();
-            let reusable = self
-                .retained_frame
+        {
+            if self
+                .frame_cache
+                .retained
                 .as_ref()
-                .is_some_and(|(t, _)| t.width() == width && t.height() == height);
-            let (texture, view) = self
-                .retained_frame
-                .take()
-                .filter(|_| reusable)
-                .unwrap_or_else(|| {
-                    let texture = core
-                        .resources
-                        .device
-                        .create_texture(&wgpu::TextureDescriptor {
-                            label: Some("retained_frame"),
-                            size: frame.texture.size(),
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: self.surface_config.format,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                                | wgpu::TextureUsages::COPY_SRC,
-                            view_formats: &[],
-                            texture_binding_view_dimension: None,
-                        });
-                    let view = texture.create_view(&Default::default());
-                    (texture, view)
-                });
-            let target = wgpu::Rect {
-                x: 0,
-                y: 0,
-                w: width,
-                h: height,
-            };
-            let region = if reusable {
-                damage_region(*damage, target)
-            } else {
-                Some(target)
-            };
-            let scissor = region.filter(|rect| *rect != target);
-            // An unchanged frame can still require presenting the retained pixels.
-            if region.is_some()
-                && let Err(error) =
-                    core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT, scissor, None)
+                .is_some_and(|(t, _)| t.width() == width && t.height() == height)
             {
+                change
+            } else {
+                let texture = core
+                    .resources
+                    .device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("retained_frame"),
+                        size: frame.texture.size(),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.surface_config.format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    });
+                let view = texture.create_view(&Default::default());
+                self.frame_cache.retained = Some((texture, view));
+                SceneDamage::Full
+            }
+        } else {
+            self.frame_cache.retained = None;
+            SceneDamage::Full
+        };
+
+        let region = damage_region(redraw, target);
+        let scissor = region.filter(|rect| *rect != target);
+        if region.is_some() {
+            let surface_view;
+            let view = if let Some((_, view)) = &self.frame_cache.retained {
+                view
+            } else {
+                surface_view = frame.texture.create_view(&Default::default());
+                &surface_view
+            };
+            if let Err(error) =
+                core.render_frame(scene, view, size, wgpu::Color::TRANSPARENT, scissor, None)
+            {
+                self.frame_cache = FrameCache::default();
                 log::error!("{error:#}");
                 return false;
             }
+        }
+        if let Some((texture, _)) = &self.frame_cache.retained {
             let mut encoder = core
                 .resources
                 .device
@@ -1299,20 +1347,13 @@ impl WgpuRenderer {
                 texture.size(),
             );
             core.resources.queue.submit([encoder.finish()]);
-            core.resources
-                .queue
-                .present_with_damage(frame, scissor.as_slice());
-            self.retained_frame = Some((texture, view));
-        } else {
-            self.retained_frame = None;
-            let view = frame.texture.create_view(&Default::default());
-            if let Err(error) =
-                core.render_frame(scene, &view, size, wgpu::Color::TRANSPARENT, None, None)
-            {
-                log::error!("{error:#}");
-                return false;
-            }
-            core.resources.queue.present(frame);
+        }
+        core.resources
+            .queue
+            .present_with_damage(frame, scissor.as_slice());
+        if self.surface_config.preserve_contents {
+            // Record the scene delta, never the accumulated repair of an older image.
+            self.frame_cache.record_present(change);
         }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
@@ -2252,6 +2293,7 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
+        self.frame_cache = FrameCache::default();
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { core, surface } => {
                 drop(surface);
@@ -2290,7 +2332,7 @@ impl WgpuRenderer {
         } else {
             self.opaque_alpha_mode
         };
-        self.retained_frame = None;
+        self.frame_cache = FrameCache::default();
         let alpha_mode_changed = alpha_mode != self.surface_config.alpha_mode;
 
         self.surface_config.width = width;
@@ -2325,7 +2367,7 @@ impl WgpuRenderer {
     pub fn destroy(&mut self) {
         // Release surface-bound GPU resources eagerly so the underlying native
         // window can be destroyed before the renderer itself is dropped.
-        self.retained_frame = None;
+        self.frame_cache = FrameCache::default();
         self.state = RendererState::Released;
     }
 
@@ -2377,7 +2419,7 @@ impl WgpuRenderer {
             log::warn!("GPU device lost, recreating context...");
 
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
-            self.retained_frame = None;
+            self.frame_cache = FrameCache::default();
             self.state = RendererState::Released;
             *gpu_context.borrow_mut() = None;
 
@@ -2407,7 +2449,7 @@ impl WgpuRenderer {
         let ctx_ref = gpu_context.borrow();
         let context = ctx_ref.as_ref().expect("context should exist");
 
-        self.retained_frame = None;
+        self.frame_cache = FrameCache::default();
         self.state = RendererState::Released;
         self.atlas.handle_device_lost(context);
 
@@ -3344,6 +3386,53 @@ mod tests {
             })
         );
         assert_eq!(region(64.), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn swapchain_damage_tracks_presented_changes() {
+        let mut cache = FrameCache::default();
+        let change = |x| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(x, 0., 8., 8., gpui::blue()));
+            scene.finish();
+            SceneDamage::between(&Scene::default(), &scene)
+        };
+        let target = wgpu::Rect {
+            x: 0,
+            y: 0,
+            w: 128,
+            h: 32,
+        };
+        let region =
+            |cache: &FrameCache, age| damage_region(cache.damage_for_age(age, change(64.)), target);
+        assert_eq!(region(&cache, 1), Some(target));
+        cache.record_present(change(0.));
+        cache.record_present(change(32.));
+        cache.record_present(SceneDamage::Unchanged);
+        assert_eq!(region(&cache, 0), Some(target));
+        assert_eq!(region(&cache, 1), region(&cache, 2));
+        assert_eq!(
+            region(&cache, 2),
+            Some(wgpu::Rect {
+                x: 64,
+                y: 0,
+                w: 8,
+                h: 8
+            })
+        );
+        assert_eq!(
+            region(&cache, 3),
+            Some(wgpu::Rect {
+                x: 32,
+                y: 0,
+                w: 40,
+                h: 8
+            })
+        );
+        assert_eq!(region(&cache, 4), Some(target));
+        cache.record_present(SceneDamage::Full);
+        assert_eq!(region(&cache, 2), Some(target));
     }
 
     #[cfg(target_os = "linux")]

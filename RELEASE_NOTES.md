@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui_renderer_wgpu: Redraw damaged regions directly on preserved Vulkan swapchain images on Linux and FreeBSD, avoiding the full-window copy.
 - gpui: Compute Linux damage from clipped paint operations rather than assigned draw orders. Use `SceneDamage::between` instead of `between_with_order_tolerance`; `GPUI_EXPERIMENTAL_ORDER_TOLERANT_DAMAGE` no longer applies.
 - gpui: Inactive window throttling is opt-in and can be changed with `Window::set_inactive_frame_interval`.
 
