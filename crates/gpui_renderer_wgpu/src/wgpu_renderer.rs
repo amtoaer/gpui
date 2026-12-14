@@ -47,22 +47,30 @@ const SUBPIXEL_WEBGL_SHADERS: &str = concat!(
     include_str!("shaders_subpixel.wgsl"),
 );
 
-fn damage_region(damage: SceneDamage, target: wgpu::Rect<u32>) -> Option<wgpu::Rect<u32>> {
+fn damage_regions(
+    damage: &SceneDamage,
+    target: wgpu::Rect<u32>,
+) -> SmallVec<[wgpu::Rect<u32>; gpui::DamageRects::CAPACITY]> {
+    let mut regions = SmallVec::new();
     match damage {
-        SceneDamage::Full => Some(target),
-        SceneDamage::Unchanged => None,
+        SceneDamage::Full => regions.push(target),
+        SceneDamage::Unchanged => {}
         SceneDamage::Rects(rects) => {
-            let bounds = rects.bounds();
-            let x = bounds.origin.x.0 as u32;
-            let y = bounds.origin.y.0 as u32;
-            target.intersect(&wgpu::Rect {
-                x,
-                y,
-                w: (bounds.right().0 as u32).saturating_sub(x),
-                h: (bounds.bottom().0 as u32).saturating_sub(y),
-            })
+            for bounds in rects.as_slice() {
+                let x = bounds.origin.x.0 as u32;
+                let y = bounds.origin.y.0 as u32;
+                if let Some(rect) = target.intersect(&wgpu::Rect {
+                    x,
+                    y,
+                    w: (bounds.right().0 as u32).saturating_sub(x),
+                    h: (bounds.bottom().0 as u32).saturating_sub(y),
+                }) {
+                    regions.push(rect);
+                }
+            }
         }
     }
+    regions
 }
 
 fn least_common_multiple(left: u64, right: u64) -> u64 {
@@ -1318,9 +1326,13 @@ impl WgpuRenderer {
             SceneDamage::Full
         };
 
-        let region = damage_region(redraw, target);
-        let scissor = region.filter(|rect| *rect != target);
-        if region.is_some() {
+        let regions = damage_regions(&redraw, target);
+        let scissors = if regions.as_slice() == [target] {
+            &[]
+        } else {
+            regions.as_slice()
+        };
+        if !regions.is_empty() {
             let surface_view;
             let view = if let Some((_, view)) = &self.frame_cache.retained {
                 view
@@ -1329,7 +1341,7 @@ impl WgpuRenderer {
                 &surface_view
             };
             if let Err(error) =
-                core.render_frame(scene, view, size, wgpu::Color::TRANSPARENT, scissor, None)
+                core.render_frame(scene, view, size, wgpu::Color::TRANSPARENT, scissors, None)
             {
                 self.frame_cache = FrameCache::default();
                 log::error!("{error:#}");
@@ -1348,9 +1360,7 @@ impl WgpuRenderer {
             );
             core.resources.queue.submit([encoder.finish()]);
         }
-        core.resources
-            .queue
-            .present_with_damage(frame, scissor.as_slice());
+        core.resources.queue.present_with_damage(frame, scissors);
         if self.surface_config.preserve_contents {
             // Record the scene delta, never the accumulated repair of an older image.
             self.frame_cache.record_present(change);
@@ -1526,7 +1536,7 @@ impl WgpuRendererCore {
         target_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
-        scissor: Option<wgpu::Rect<u32>>,
+        scissors: &[wgpu::Rect<u32>],
         queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
         anyhow::ensure!(
@@ -1555,7 +1565,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, size, clear_color, scissor, queries)
+        self.record_frame(scene, target_view, size, clear_color, scissors, queries)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
@@ -1568,7 +1578,7 @@ impl WgpuRendererCore {
         frame_view: &wgpu::TextureView,
         size: Size<DevicePixels>,
         clear_color: wgpu::Color,
-        scissor: Option<wgpu::Rect<u32>>,
+        scissors: &[wgpu::Rect<u32>],
         mut queries: Option<&mut (dyn FrameQueries + 'static)>,
     ) -> Result<()> {
         let mut instance_offset = 0;
@@ -1630,7 +1640,7 @@ impl WgpuRendererCore {
                     view: frame_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: if scissor.is_none() {
+                        load: if scissors.is_empty() {
                             wgpu::LoadOp::Clear(clear_color)
                         } else {
                             wgpu::LoadOp::Load
@@ -1652,114 +1662,16 @@ impl WgpuRendererCore {
             if let Some(queries) = queries.as_deref_mut() {
                 queries.pass_began(&mut pass);
             }
-            if let Some(rect) = scissor {
-                pass.set_scissor_rect(rect.x, rect.y, rect.w, rect.h);
-                pass.set_pipeline(&self.resources().pipelines.clear_region);
-                pass.draw(0..3, 0..1);
-            }
-            pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
-
-            self.draw_instances(
-                &instance_bindings.quads,
-                &self.resources().pipelines.opaque_quads,
-                instance_range(0..scene.quads.len()),
-                &mut pass,
-            );
-
-            let viewport_width = size.width.0 as f32;
-            let viewport_height = size.height.0 as f32;
-            let mut quad_cursor: u32 = 0;
-            let mut path_tile_cursor = 0;
-            for batch in scene.batches() {
-                // Quad shaders assign each quad its own depth.
-                // In every other batch type, the depth is fixed to the position of the quad cursor.
-                let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
-                    (0.0, 1.0)
-                } else {
-                    let depth = quad_depth(quad_cursor, depth_scale);
-                    (depth, depth)
-                };
-                pass.set_viewport(
-                    0.0,
-                    0.0,
-                    viewport_width,
-                    viewport_height,
-                    minimum_depth,
-                    maximum_depth,
-                );
-
-                match batch {
-                    PrimitiveBatch::Quads(range) => {
-                        quad_cursor += range.len() as u32;
-                        self.draw_instances(
-                            &instance_bindings.quads,
-                            &self.resources().pipelines.quads,
-                            instance_range(range),
-                            &mut pass,
-                        )
-                    }
-                    PrimitiveBatch::Shadows(range) => self.draw_instances(
-                        &instance_bindings.shadows,
-                        &self.resources().pipelines.shadows,
-                        instance_range(range),
-                        &mut pass,
-                    ),
-                    PrimitiveBatch::Paths(range) => {
-                        let tiles_start = path_tile_cursor;
-                        path_tile_cursor += scene.paths[range]
-                            .iter()
-                            .map(PaintedPath::tile_count)
-                            .sum::<usize>();
-                        self.draw_instances(
-                            &instance_bindings.path_tiles.tiles,
-                            &self.resources().pipelines.path_tiles,
-                            instance_range(tiles_start..path_tile_cursor),
-                            &mut pass,
-                        )
-                    }
-                    PrimitiveBatch::Underlines(range) => self.draw_instances(
-                        &instance_bindings.underlines,
-                        &self.resources().pipelines.underlines,
-                        instance_range(range),
-                        &mut pass,
-                    ),
-                    PrimitiveBatch::MonochromeSprites { texture_id, range } => {
-                        self.draw_sprites(
-                            &instance_bindings.monochrome_sprites,
-                            texture_id,
-                            &self.resources().pipelines.mono_sprites,
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    PrimitiveBatch::SubpixelSprites { texture_id, range } => {
-                        let resources = self.resources();
-                        self.draw_sprites(
-                            &instance_bindings.subpixel_sprites,
-                            texture_id,
-                            resources
-                                .pipelines
-                                .subpixel_sprites
-                                .as_ref()
-                                .unwrap_or(&resources.pipelines.mono_sprites),
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    PrimitiveBatch::PolychromeSprites { texture_id, range } => {
-                        self.draw_sprites(
-                            &instance_bindings.polychrome_sprites,
-                            texture_id,
-                            &self.resources().pipelines.poly_sprites,
-                            instance_range(range),
-                            &mut pass,
-                        )?;
-                    }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
-                    // Native views are only composited by the Metal renderer.
-                    PrimitiveBatch::NativeViews(_) => {}
+            if scissors.is_empty() {
+                self.draw_batches(&mut pass, scene, &instance_bindings, &globals)?;
+            } else {
+                for rect in scissors {
+                    // Non-quad batches can leave a fixed depth range on the viewport.
+                    pass.set_viewport(0., 0., size.width.0 as f32, size.height.0 as f32, 0., 1.);
+                    pass.set_scissor_rect(rect.x, rect.y, rect.w, rect.h);
+                    pass.set_pipeline(&self.resources().pipelines.clear_region);
+                    pass.draw(0..3, 0..1);
+                    self.draw_batches(&mut pass, scene, &instance_bindings, &globals)?;
                 }
             }
             if let Some(queries) = queries {
@@ -1770,6 +1682,120 @@ impl WgpuRendererCore {
         self.resources()
             .queue
             .submit(std::iter::once(encoder.finish()));
+        Ok(())
+    }
+
+    fn draw_batches(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        scene: &Scene,
+        instance_bindings: &InstanceBindings,
+        globals: &GlobalParams,
+    ) -> Result<()> {
+        pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
+
+        self.draw_instances(
+            &instance_bindings.quads,
+            &self.resources().pipelines.opaque_quads,
+            instance_range(0..scene.quads.len()),
+            pass,
+        );
+
+        let [viewport_width, viewport_height] = globals.viewport_size;
+        let mut quad_cursor: u32 = 0;
+        let mut path_tile_cursor = 0;
+        for batch in scene.batches() {
+            // Quad shaders assign each quad its own depth.
+            // In every other batch type, the depth is fixed to the position of the quad cursor.
+            let (minimum_depth, maximum_depth) = if matches!(&batch, PrimitiveBatch::Quads(_)) {
+                (0.0, 1.0)
+            } else {
+                let depth = quad_depth(quad_cursor, globals.depth_scale);
+                (depth, depth)
+            };
+            pass.set_viewport(
+                0.0,
+                0.0,
+                viewport_width,
+                viewport_height,
+                minimum_depth,
+                maximum_depth,
+            );
+
+            match batch {
+                PrimitiveBatch::Quads(range) => {
+                    quad_cursor += range.len() as u32;
+                    self.draw_instances(
+                        &instance_bindings.quads,
+                        &self.resources().pipelines.quads,
+                        instance_range(range),
+                        pass,
+                    )
+                }
+                PrimitiveBatch::Shadows(range) => self.draw_instances(
+                    &instance_bindings.shadows,
+                    &self.resources().pipelines.shadows,
+                    instance_range(range),
+                    pass,
+                ),
+                PrimitiveBatch::Paths(range) => {
+                    let tiles_start = path_tile_cursor;
+                    path_tile_cursor += scene.paths[range]
+                        .iter()
+                        .map(PaintedPath::tile_count)
+                        .sum::<usize>();
+                    self.draw_instances(
+                        &instance_bindings.path_tiles.tiles,
+                        &self.resources().pipelines.path_tiles,
+                        instance_range(tiles_start..path_tile_cursor),
+                        pass,
+                    )
+                }
+                PrimitiveBatch::Underlines(range) => self.draw_instances(
+                    &instance_bindings.underlines,
+                    &self.resources().pipelines.underlines,
+                    instance_range(range),
+                    pass,
+                ),
+                PrimitiveBatch::MonochromeSprites { texture_id, range } => {
+                    self.draw_sprites(
+                        &instance_bindings.monochrome_sprites,
+                        texture_id,
+                        &self.resources().pipelines.mono_sprites,
+                        instance_range(range),
+                        pass,
+                    )?;
+                }
+                PrimitiveBatch::SubpixelSprites { texture_id, range } => {
+                    let resources = self.resources();
+                    self.draw_sprites(
+                        &instance_bindings.subpixel_sprites,
+                        texture_id,
+                        resources
+                            .pipelines
+                            .subpixel_sprites
+                            .as_ref()
+                            .unwrap_or(&resources.pipelines.mono_sprites),
+                        instance_range(range),
+                        pass,
+                    )?;
+                }
+                PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                    self.draw_sprites(
+                        &instance_bindings.polychrome_sprites,
+                        texture_id,
+                        &self.resources().pipelines.poly_sprites,
+                        instance_range(range),
+                        pass,
+                    )?;
+                }
+                // Surfaces are macOS-only for video playback and are not
+                // implemented by the WGPU renderer.
+                PrimitiveBatch::Surfaces(_surfaces) => {}
+                // Native views are only composited by the Metal renderer.
+                PrimitiveBatch::NativeViews(_) => {}
+            }
+        }
         Ok(())
     }
 
@@ -2838,7 +2864,7 @@ impl WgpuHeadlessRenderer {
         };
         let result = self
             .core
-            .render_frame(scene, &view, size, wgpu::Color::BLACK, None, queries);
+            .render_frame(scene, &view, size, wgpu::Color::BLACK, &[], queries);
         #[cfg(feature = "bench-support")]
         if result.is_err() && recorded_frame {
             if let Some(profiler) = &mut self.gpu_frame_profiler {
@@ -3374,18 +3400,18 @@ mod tests {
             let mut scene = Scene::default();
             scene.insert_primitive(solid_quad(x, 30.5, 8., 8., gpui::blue()));
             scene.finish();
-            damage_region(SceneDamage::between(&Scene::default(), &scene), target)
+            damage_regions(&SceneDamage::between(&Scene::default(), &scene), target)
         };
         assert_eq!(
-            region(-2.5),
-            Some(wgpu::Rect {
+            region(-2.5).as_slice(),
+            &[wgpu::Rect {
                 x: 0,
                 y: 30,
                 w: 6,
                 h: 2
-            })
+            }]
         );
-        assert_eq!(region(64.), None);
+        assert!(region(64.).is_empty());
     }
 
     #[cfg(target_os = "linux")]
@@ -3404,35 +3430,28 @@ mod tests {
             w: 128,
             h: 32,
         };
-        let region =
-            |cache: &FrameCache, age| damage_region(cache.damage_for_age(age, change(64.)), target);
-        assert_eq!(region(&cache, 1), Some(target));
+        let regions = |cache: &FrameCache, age| {
+            damage_regions(&cache.damage_for_age(age, change(64.)), target)
+        };
+        assert_eq!(regions(&cache, 1).as_slice(), &[target]);
         cache.record_present(change(0.));
         cache.record_present(change(32.));
         cache.record_present(SceneDamage::Unchanged);
-        assert_eq!(region(&cache, 0), Some(target));
-        assert_eq!(region(&cache, 1), region(&cache, 2));
-        assert_eq!(
-            region(&cache, 2),
-            Some(wgpu::Rect {
-                x: 64,
-                y: 0,
-                w: 8,
-                h: 8
-            })
-        );
-        assert_eq!(
-            region(&cache, 3),
-            Some(wgpu::Rect {
-                x: 32,
-                y: 0,
-                w: 40,
-                h: 8
-            })
-        );
-        assert_eq!(region(&cache, 4), Some(target));
+        assert_eq!(regions(&cache, 0).as_slice(), &[target]);
+        assert_eq!(regions(&cache, 1), regions(&cache, 2));
+        let rect = |x| wgpu::Rect {
+            x,
+            y: 0,
+            w: 8,
+            h: 8,
+        };
+        assert_eq!(regions(&cache, 2).as_slice(), &[rect(64)]);
+        let repair = regions(&cache, 3);
+        assert_eq!(repair.len(), 2);
+        assert!(repair.contains(&rect(32)) && repair.contains(&rect(64)));
+        assert_eq!(regions(&cache, 4).as_slice(), &[target]);
         cache.record_present(SceneDamage::Full);
-        assert_eq!(region(&cache, 2), Some(target));
+        assert_eq!(regions(&cache, 2).as_slice(), &[target]);
     }
 
     #[cfg(target_os = "linux")]
@@ -3451,6 +3470,8 @@ mod tests {
                 gpui::red().opacity(0.5),
             ));
             scene.insert_primitive(solid_quad(48., 8. + offset, 8., 8., gpui::blue()));
+            scene.insert_primitive(solid_quad(5., 20. + offset, 8., 8., gpui::blue()));
+            scene.insert_primitive(solid_quad(48. + offset, 22., 8., 8., gpui::red()));
             scene.finish();
             scene
         };
@@ -3463,20 +3484,17 @@ mod tests {
             w: 64,
             h: 32,
         };
-        let scissor = damage_region(SceneDamage::between(&before, &after), target);
-        assert_eq!(
-            scissor,
-            Some(wgpu::Rect {
-                x: 5,
-                y: 4,
-                w: 51,
-                h: 14
-            })
-        );
+        let scissors = damage_regions(&SceneDamage::between(&before, &after), target);
+        assert_eq!(scissors.len(), 4);
         let view = renderer.render_target.as_ref().unwrap().view.clone();
-        renderer
-            .core
-            .render_frame(&after, &view, size, wgpu::Color::TRANSPARENT, scissor, None)?;
+        renderer.core.render_frame(
+            &after,
+            &view,
+            size,
+            wgpu::Color::TRANSPARENT,
+            &scissors,
+            None,
+        )?;
         let partial = renderer.read_image()?;
         assert_eq!(partial, renderer.render_scene_to_image(&after, size)?);
         Ok(())

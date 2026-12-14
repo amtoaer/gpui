@@ -1476,8 +1476,51 @@ mod tests {
             let SceneDamage::Rects(rects) = damage else {
                 panic!("expected partial damage");
             };
-            assert_eq!(rects.as_slice(), &[square(7.).union(&square(80.))]);
+            assert_eq!(rects.as_slice().len(), 2);
+            assert!(
+                rects
+                    .as_slice()
+                    .contains(&square(0.).intersect(&square(7.)))
+            );
+            assert!(rects.as_slice().contains(&square(80.)));
+            assert!(!rects.contains_point(&square(40.).center()));
         }
+    }
+
+    #[test]
+    fn damage_coalesces_at_four_disjoint_rectangles() {
+        let mut scene = Scene::default();
+        for x in [0., 40., 80., 120., 92.] {
+            scene.insert_primitive(quad(x));
+        }
+        scene.finish();
+        let SceneDamage::Rects(rects) = SceneDamage::between(&Scene::default(), &scene) else {
+            panic!("expected partial damage");
+        };
+        assert_eq!(rects.as_slice().len(), 4);
+        assert!(rects.as_slice().contains(&square(80.).union(&square(92.))));
+        for x in [0., 40., 120.] {
+            assert!(rects.as_slice().contains(&square(x)));
+        }
+    }
+
+    #[test]
+    fn damage_union_merges_shared_device_pixels() {
+        let mut before = Scene::default();
+        before.insert_primitive(quad(0.25));
+        before.insert_primitive(quad(20.75));
+        before.finish();
+        let mut after = Scene::default();
+        after.insert_primitive(quad(10.5));
+        after.finish();
+
+        let empty = Scene::default();
+        let damage =
+            SceneDamage::between(&before, &empty).union(SceneDamage::between(&empty, &after));
+        let SceneDamage::Rects(rects) = damage else {
+            panic!("expected partial damage");
+        };
+        assert_eq!(rects.as_slice(), &[square(0.).union(&square(21.))]);
     }
 
     #[test]

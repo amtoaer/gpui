@@ -9,34 +9,65 @@ use crate::{Bounds, Point, Quad, ScaledPixels};
 pub enum SceneDamage {
     /// Everything must be redrawn (e.g. the previous contents are invalid).
     Full,
-    /// One bounding rectangle covers all changes, in device pixels.
+    /// Disjoint rectangles covering the changes, in device pixels.
     Rects(DamageRects),
     /// Nothing changed; the frame's presentation can be skipped.
     Unchanged,
 }
 
-/// The bounding rectangle of all changed pixels.
+/// A bounded set of non-overlapping, pixel-aligned damage rectangles.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct DamageRects(Bounds<ScaledPixels>);
+pub struct DamageRects {
+    rects: [Bounds<ScaledPixels>; Self::CAPACITY],
+    len: usize,
+}
 
 impl DamageRects {
-    /// The damaged area, rounded out to whole device pixels.
+    /// Maximum number of regions to redraw in one frame.
+    pub const CAPACITY: usize = 4;
+
+    /// The bounding rectangle of all changes, including gaps between regions.
     pub fn bounds(&self) -> Bounds<ScaledPixels> {
-        self.0
+        self.as_slice()
+            .iter()
+            .fold(Bounds::default(), |a, b| a.join(b))
     }
 
-    /// The damaged rectangle, or an empty slice if there is no damage.
+    /// The disjoint regions to redraw.
     pub fn as_slice(&self) -> &[Bounds<ScaledPixels>] {
-        if self.0.is_empty() {
-            &[]
-        } else {
-            std::slice::from_ref(&self.0)
-        }
+        &self.rects[..self.len]
     }
 
-    /// Whether the damaged rectangle contains `point`.
+    /// Whether a damaged region contains `point`.
     pub fn contains_point(&self, point: &Point<ScaledPixels>) -> bool {
-        self.0.contains(point)
+        self.as_slice().iter().any(|rect| rect.contains(point))
+    }
+
+    fn add(&mut self, mut rect: Bounds<ScaledPixels>) {
+        let area = |r: Bounds<ScaledPixels>| r.size.width.0 * r.size.height.0;
+        loop {
+            let index = if let Some(i) = self.as_slice().iter().position(|r| r.intersects(&rect)) {
+                i
+            } else if self.len < Self::CAPACITY {
+                self.rects[self.len] = rect;
+                self.len += 1;
+                return;
+            } else {
+                // At capacity, absorb the rectangle that adds the fewest unchanged pixels.
+                let mut best = (0, f32::INFINITY);
+                for (i, existing) in self.as_slice().iter().enumerate() {
+                    let cost = area(existing.union(&rect)) - area(*existing);
+                    if cost < best.1 {
+                        best = (i, cost);
+                    }
+                }
+                best.0
+            };
+            // The enlarged rectangle may now overlap another region.
+            rect = rect.union(&self.rects[index]);
+            self.len -= 1;
+            self.rects[index] = self.rects[self.len];
+        }
     }
 }
 
@@ -82,7 +113,12 @@ impl SceneDamage {
             bounds.origin.map(|p| p.floor()),
             bounds.bottom_right().map(|p| p.ceil()),
         );
-        *self = self.union(Self::Rects(DamageRects(rect)));
+        if matches!(self, Self::Unchanged) {
+            *self = Self::Rects(DamageRects::default());
+        }
+        if let Self::Rects(rects) = self {
+            rects.add(rect);
+        }
     }
 
     /// Combines two damage regions into one that covers both, used to accumulate
@@ -91,8 +127,11 @@ impl SceneDamage {
         match (self, other) {
             (SceneDamage::Full, _) | (_, SceneDamage::Full) => SceneDamage::Full,
             (SceneDamage::Unchanged, damage) | (damage, SceneDamage::Unchanged) => damage,
-            (SceneDamage::Rects(a), SceneDamage::Rects(b)) => {
-                SceneDamage::Rects(DamageRects(a.0.join(&b.0)))
+            (SceneDamage::Rects(mut a), SceneDamage::Rects(b)) => {
+                for &rect in b.as_slice() {
+                    a.add(rect);
+                }
+                Self::Rects(a)
             }
         }
     }

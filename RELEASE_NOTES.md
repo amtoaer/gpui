@@ -48,7 +48,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 - gpui: Add `StyledImage::image_fade` and `Window::paint_image_with_fade` for dithered horizontal color fades.
 - gpui: Support per-pixel vertical fades when painting transformed glyphs and emoji.
 
-- gpui_platform_linux: Skip unchanged frames and redraw and present a single bounding rectangle on Wayland and X11. Other platforms retain full-frame rendering.
+- gpui_platform_linux: Skip unchanged frames and redraw and present up to four disjoint damaged rectangles on Wayland and X11. Other platforms retain full-frame rendering.
 - gpui: Paint glyph sprites with a transformation without rasterizing at each animation scale.
 
 ### Changed
