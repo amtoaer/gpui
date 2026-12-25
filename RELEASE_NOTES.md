@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: Reuse glyph paint settings across a frame and skip text lines outside the vertical clip. ([#309](https://github.com/zed-industries/gpui/pull/309))
 - gpui: Reuse recorded bounds when replaying flat layers and avoid redundant primitive copies. ([#310](https://github.com/zed-industries/gpui/pull/310))
 - gpui_renderer_wgpu: Redraw damaged regions directly on preserved Vulkan swapchain images on Linux and FreeBSD, avoiding the full-window copy.
 - gpui: Compute Linux damage from clipped paint operations rather than assigned draw orders. Use `SceneDamage::between` instead of `between_with_order_tolerance`; `GPUI_EXPERIMENTAL_ORDER_TOLERANT_DAMAGE` no longer applies.
