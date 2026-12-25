@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui_renderer_wgpu: Pass primitive data to the fragment shader without reloading the instance for each pixel. ([#447](https://github.com/zed-industries/gpui/pull/447))
 - gpui: Skip unnecessary mouse move listeners on clickable elements. ([#803](https://github.com/zed-industries/gpui/pull/803))
 - gpui_renderer_wgpu: Avoid loading GL when Vulkan already provides the preferred hardware adapter. ([#452](https://github.com/zed-industries/gpui/pull/452))
 - gpui: Reuse glyph paint settings across a frame and skip text lines outside the vertical clip. ([#309](https://github.com/zed-industries/gpui/pull/309))
