@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui: Reduce the cost of ordering overlapping primitives in the bounds tree. ([#513](https://github.com/zed-industries/gpui/pull/513))
 - gpui: Skip atlas lookup and uploads for fully clipped images. ([#688](https://github.com/zed-industries/gpui/pull/688))
 - gpui: Store unrounded and snapped absolute layout bounds together. ([#333](https://github.com/zed-industries/gpui/pull/333))
 - gpui_renderer_wgpu: Pass primitive data to the fragment shader without reloading the instance for each pixel. ([#447](https://github.com/zed-industries/gpui/pull/447))
