@@ -53,6 +53,7 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- gpui_renderer_wgpu: Avoid loading GL when Vulkan already provides the preferred hardware adapter. ([#452](https://github.com/zed-industries/gpui/pull/452))
 - gpui: Reuse glyph paint settings across a frame and skip text lines outside the vertical clip. ([#309](https://github.com/zed-industries/gpui/pull/309))
 - gpui: Reuse recorded bounds when replaying flat layers and avoid redundant primitive copies. ([#310](https://github.com/zed-industries/gpui/pull/310))
 - gpui_renderer_wgpu: Redraw damaged regions directly on preserved Vulkan swapchain images on Linux and FreeBSD, avoiding the full-window copy.
