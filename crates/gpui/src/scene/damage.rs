@@ -198,7 +198,7 @@ fn common_suffix(prev: &[PaintOperation], next: &[PaintOperation]) -> usize {
         }
         match a {
             PaintOperation::EndLayer => depth += 1,
-            PaintOperation::StartLayer => depth -= 1,
+            PaintOperation::StartLayer(_) => depth -= 1,
             PaintOperation::Primitive(_) => {}
         }
         if depth == 0 {
@@ -231,8 +231,8 @@ fn resync(prev: &[PaintOperation], next: &[PaintOperation]) -> (usize, usize) {
         (Some(r), _) => (r, 0),
         (_, Some(i)) => (0, i),
         _ => match (&prev[0], &next[0]) {
-            (PaintOperation::StartLayer, _) => (layer_len(prev), 0),
-            (_, PaintOperation::StartLayer) => (0, layer_len(next)),
+            (PaintOperation::StartLayer(_), _) => (layer_len(prev), 0),
+            (_, PaintOperation::StartLayer(_)) => (0, layer_len(next)),
             (PaintOperation::EndLayer, _) => (0, 1),
             (_, PaintOperation::EndLayer) => (1, 0),
             _ => (1, 1),
@@ -244,7 +244,7 @@ fn layer_len(ops: &[PaintOperation]) -> usize {
     let mut depth = 0;
     for (index, op) in ops.iter().enumerate() {
         match op {
-            PaintOperation::StartLayer => depth += 1,
+            PaintOperation::StartLayer(_) => depth += 1,
             PaintOperation::EndLayer => depth -= 1,
             PaintOperation::Primitive(_) => {}
         }
@@ -257,7 +257,7 @@ fn layer_len(ops: &[PaintOperation]) -> usize {
 
 fn operations_equal(a: &PaintOperation, b: &PaintOperation) -> bool {
     match (a, b) {
-        (PaintOperation::StartLayer, PaintOperation::StartLayer)
+        (PaintOperation::StartLayer(_), PaintOperation::StartLayer(_))
         | (PaintOperation::EndLayer, PaintOperation::EndLayer) => true,
         (PaintOperation::Primitive(a), PaintOperation::Primitive(b)) => match (a, b) {
             (Primitive::Shadow(a), Primitive::Shadow(b)) => a == b,
