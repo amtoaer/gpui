@@ -259,6 +259,18 @@ impl Scene {
             return false;
         }
 
+        self.insert_clipped_primitive(primitive, clipped_bounds);
+        true
+    }
+
+    /// Records a visible primitive when its clipped bounds are already known.
+    pub(crate) fn insert_clipped_primitive(
+        &mut self,
+        primitive: Primitive,
+        clipped_bounds: Bounds<ScaledPixels>,
+    ) {
+        debug_assert!(!clipped_bounds.is_empty());
+        debug_assert_eq!(clipped_bounds, primitive.clipped_bounds());
         let kind = primitive.kind();
         if let Some(&layer) = self.layer_stack.last() {
             let layer = &mut self.layers[layer];
@@ -279,7 +291,6 @@ impl Scene {
         }
         self.paint_operations
             .push(PaintOperation::Primitive(primitive));
-        true
     }
 
     #[inline]
